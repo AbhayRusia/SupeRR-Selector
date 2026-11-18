@@ -124,8 +124,6 @@ def load_cricsheet():
     with gzip.open(cache_path,'wb',compresslevel=4) as cache_file: pickle.dump((signature,result),cache_file,protocol=pickle.HIGHEST_PROTOCOL)
     return result
 
-comps,matches,innings,player_names,player_team,COMP_GROUP,SOURCE_MATCH_COUNTS,SOURCE_DELIVERY_COUNT=load_cricsheet()
-
 def percentiles(values, inverse=False):
     ordered=sorted(values); n=max(1,len(ordered))
     scores={}
@@ -219,19 +217,72 @@ def build():
     output['_pressure']={k:v for k,v in pressure_buckets.items()}
     output['_meta']={'matches':len(matches),'deliveries':SOURCE_DELIVERY_COUNT,'players':len(player_names),'sourceMatchCounts':dict(SOURCE_MATCH_COUNTS),'dataNote':'Cricsheet JSON match and ball-by-ball archives; filtered to male T20 records from 2022 onward (SA20 from 2023). The archive is not a complete official score feed.'}
     return output
+
 def load_rankings():
-    cache_path=DATA/'cricsheet'/'rankings_cache.json.gz'
-    signature=(SCORING_VERSION,NORMALIZER_VERSION)+tuple((name,(DATA/'cricsheet'/name).stat().st_size) for name,_ in SOURCE_FILES.values())+tuple((name,(DATA/'cricsheet'/name).stat().st_size) for name in ('people.csv','names.csv'))
+    global comps, matches, innings
+    global player_names, player_team, COMP_GROUP
+    global SOURCE_MATCH_COUNTS, SOURCE_DELIVERY_COUNT
+
+    cache_path = DATA / 'cricsheet' / 'rankings_cache.json.gz'
+
+    signature = (
+        SCORING_VERSION,
+        NORMALIZER_VERSION
+    ) + tuple(
+        (name, (DATA / 'cricsheet' / name).stat().st_size)
+        for name, _ in SOURCE_FILES.values()
+    ) + tuple(
+        (name, (DATA / 'cricsheet' / name).stat().st_size)
+        for name in ('people.csv', 'names.csv')
+    )
+
+    # First try loading the already-computed rankings.
     if cache_path.exists():
         try:
-            with gzip.open(cache_path,'rt',encoding='utf-8') as f: cached=json.load(f)
-            if tuple(cached['signature'])==signature: return cached['dataset']
-        except (OSError,EOFError,KeyError,json.JSONDecodeError): pass
-    dataset=build()
-    with gzip.open(cache_path,'wt',encoding='utf-8',compresslevel=6) as f: json.dump({'signature':signature,'dataset':dataset},f,separators=(',',':'))
+            with gzip.open(cache_path, 'rt', encoding='utf-8') as f:
+                cached = json.load(f)
+
+            if tuple(cached['signature']) == signature:
+                print('Loaded rankings from existing cache.')
+                return cached['dataset']
+
+        except (OSError, EOFError, KeyError, json.JSONDecodeError):
+            print('Rankings cache invalid. Rebuilding analytics.')
+
+    # Only load raw cricket data if rankings cache is missing or invalid.
+    print('Loading raw Cricsheet data...')
+    (
+        comps,
+        matches,
+        innings,
+        player_names,
+        player_team,
+        COMP_GROUP,
+        SOURCE_MATCH_COUNTS,
+        SOURCE_DELIVERY_COUNT
+    ) = load_cricsheet()
+
+    print('Building player rankings...')
+    dataset = build()
+
+    # Save computed rankings.
+    with gzip.open(
+        cache_path, 'wt',
+        encoding='utf-8',
+        compresslevel=6
+    ) as f:
+        json.dump(
+            {'signature': signature, 'dataset': dataset},
+            f,
+            separators=(',', ':')
+        )
+
+    print('Rankings cache created successfully.')
     return dataset
 
-DATASET=load_rankings()
+
+DATASET = load_rankings()
+
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*a,**kw): super().__init__(*a,directory=str(ROOT/'static'),**kw)
@@ -242,7 +293,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith('/api/'):
             if path=='/api/tournaments': return self.send_json({k:v['title'] for k,v in DATASET.items() if not k.startswith('_')})
             if path=='/api/methodology': return self.send_json({'pressure':'Chase DMPI = 100 × (0.35R + 0.25W + 0.25B + 0.15C): R=clamp((required rate−6)/12,0,1), W=wickets lost/10, B=1−balls left/innings limit, C=1−clamp(|required rate−current rate|/12,0,1). First innings use 100 × (0.70B+0.30W), with no chase-rate terms. High pressure starts at 50.','battingFactors':[{'name':n,'weight':w,'formula':factor_formula(k,'batting')} for k,n,w,_ in BAT_FACTORS],'bowlingFactors':[{'name':n,'weight':w,'formula':factor_formula(k,'bowling')} for k,n,w,_ in BOWL_FACTORS],'normalization':'Midrank percentile within each competition pool; weighted average of available factor scores; renormalize available weights; multiply by min(1,sqrt(pressure matches/5)).','limitations':'The source does not reliably label home/away/neutral or provide structured pitch reports, so those factors are unavailable and shown as N/A. Cricsheet withholds some matches, including matches involving Afghanistan. Scores are exploratory, not official or validated selection metrics.'})
-            if path=='/api/sources': return self.send_json({'provider':'Cricsheet','downloaded':'2026-11-17','license':'Open Data Commons Attribution (ODC-By)','urls':{'match archive':'https://cricsheet.org/matches/','IPL JSON':'https://cricsheet.org/downloads/ipl_json.zip','men and women T20 archive':'https://cricsheet.org/downloads/t20s_json.zip','BBL JSON':'https://cricsheet.org/downloads/bbl_json.zip','SA20 JSON':'https://cricsheet.org/downloads/sat_json.zip','SMAT JSON':'https://cricsheet.org/downloads/sma_json.zip','JSON format guide':'https://cricsheet.org/format/json/','people register':'https://cricsheet.org/register/'},'filteredMatchCounts':dict(SOURCE_MATCH_COUNTS),'note':'Filtered to male T20 records from 2022 onward; SA20 from 2023. Some matches are withheld by the provider.'})
+            if path=='/api/sources': return self.send_json({'provider':'Cricsheet','downloaded':'2026-11-17','license':'Open Data Commons Attribution (ODC-By)','urls':{'match archive':'https://cricsheet.org/matches/','IPL JSON':'https://cricsheet.org/downloads/ipl_json.zip','men and women T20 archive':'https://cricsheet.org/downloads/t20s_json.zip','BBL JSON':'https://cricsheet.org/downloads/bbl_json.zip','SA20 JSON':'https://cricsheet.org/downloads/sat_json.zip','SMAT JSON':'https://cricsheet.org/downloads/sma_json.zip','JSON format guide':'https://cricsheet.org/format/json/','people register':'https://cricsheet.org/register/'},'filteredMatchCounts':DATASET['_meta']['sourceMatchCounts'],'note':'Filtered to male T20 records from 2022 onward; SA20 from 2023. Some matches are withheld by the provider.'})
             if path=='/api/analytics/pressure': return self.send_json(DATASET['_pressure'])
             parts=path.strip('/').split('/')
             if len(parts)>=4 and parts[1]=='tournaments' and parts[2] in DATASET:
