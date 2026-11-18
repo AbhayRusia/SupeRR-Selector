@@ -242,7 +242,7 @@ def load_rankings():
             with gzip.open(cache_path, 'rt', encoding='utf-8') as f:
                 cached = json.load(f)
 
-            if tuple(cached['signature']) == signature:
+            if cached.get('signature') == json.loads(json.dumps(signature)):
                 print('Loaded rankings from existing cache.')
                 return cached['dataset']
 
